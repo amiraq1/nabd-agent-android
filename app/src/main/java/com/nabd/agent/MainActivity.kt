@@ -199,18 +199,25 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                     isWorking = true
                     scope.launch {
                         try {
-                            val response = agentLoop.run(
-                                config = AgentLoop.Config(
-                                    baseUrl = baseUrl.trim(),
-                                    apiKey = apiKey,
-                                    model = model.trim()
-                                ),
-                                userMessage = message,
-                                history = history
+                            val response = runAgentRequestWithErrorReporting(
+                                request = {
+                                    agentLoop.run(
+                                        config = AgentLoop.Config(
+                                            baseUrl = baseUrl.trim(),
+                                            apiKey = apiKey,
+                                            model = model.trim()
+                                        ),
+                                        userMessage = message,
+                                        history = history
+                                    )
+                                },
+                                onError = { error ->
+                                    requestError = error.message ?: "تعذر إكمال الطلب."
+                                }
                             )
-                            chatLines.add(ChatLine(id = nextChatLineId++, fromUser = false, text = response))
-                        } catch (error: Exception) {
-                            requestError = error.message ?: "تعذر إكمال الطلب."
+                            if (response != null) {
+                                chatLines.add(ChatLine(id = nextChatLineId++, fromUser = false, text = response))
+                            }
                         } finally {
                             isWorking = false
                         }

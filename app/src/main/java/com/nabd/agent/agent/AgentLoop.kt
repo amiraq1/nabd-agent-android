@@ -49,7 +49,6 @@ class AgentLoop(
             put("role", JsonPrimitive("user"))
             put("content", JsonPrimitive(userMessage))
         })
-        var hasValidAssistantResponse = false
 
         try {
         while (true) {
@@ -59,7 +58,6 @@ class AgentLoop(
                 ?: error("خطأ: لم يُرجع المزود أي اختيار.")
             val message = choice["message"]?.jsonObject
                 ?: error("خطأ: استجابة المزود لا تحتوي على رسالة.")
-            hasValidAssistantResponse = true
             val content = (message["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val toolCalls = message["tool_calls"] as? JsonArray
 
@@ -123,10 +121,10 @@ class AgentLoop(
             }
         }
         } catch (cancelled: CancellationException) {
-            if (!hasValidAssistantResponse) rollbackTurn(history, turnStartSize)
+            rollbackTurn(history, turnStartSize)
             throw cancelled
         } catch (error: Exception) {
-            if (!hasValidAssistantResponse) rollbackTurn(history, turnStartSize)
+            rollbackTurn(history, turnStartSize)
             throw error
         }
     }
