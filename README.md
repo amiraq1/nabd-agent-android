@@ -1,2 +1,27 @@
-# nabd-agent-android
-Nabd Agent - On-device AI agent for Android with Muse-like UI
+# Nabd Agent — Merged (UI Muse-like)
+
+المشروع المدمج: منطق الوكيل الأصلي + الواجهة الجديدة المستوحاة من أنماط Muse.
+
+## ما تم دمجه
+
+- ثيم نبض الأصلي (`NabdTheme`) مع ألوان teal ودعم فاتح/داكن
+- واجهة محادثة محسنة (`ChatScreen` + `ChatBubble` + `Composer`)
+- بطاقة موافقة أوضح (`ApprovalCard`)
+- شاشة إعدادات محسنة
+- مكونات إضافية جاهزة: درج المحادثات، حركة، ترحيب، Toast
+
+## البناء
+
+```bash
+./gradlew assembleDebug
+```
+
+أو عبر GitHub Actions.
+
+## ملاحظات
+
+- `ChatLine` و `PendingApproval` أصبحا عامين ليتمكن الـ UI من استخدامهما.
+- الواجهة الجديدة تستخدم نفس التواقيع السابقة لتسهيل الدمج.
+- الهوية البصرية خاصة بنبض (لا نسخ من Meta).
+
+المشروع جاهز للبناء والاختبار.
