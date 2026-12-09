@@ -29,6 +29,7 @@ import com.nabd.agent.security.ApprovalGate
 import com.nabd.agent.security.SecureSettings
 import com.nabd.agent.tools.FetchUrlTool
 import com.nabd.agent.tools.TavilySearchTool
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -72,19 +73,34 @@ private data class PendingApproval(
 
 @Composable
 private fun NabdAgentApp(secureSettings: SecureSettings) {
-    val loadedValues = remember {
-        try {
-            StoredValues(
-                baseUrl = secureSettings.get(KEY_BASE_URL) ?: "https://api.openai.com/v1",
-                model = secureSettings.get(KEY_MODEL).orEmpty(),
-                apiKey = secureSettings.get(KEY_API_KEY).orEmpty(),
-                tavilyKey = secureSettings.get(KEY_TAVILY_KEY).orEmpty()
-            )
-        } catch (error: Exception) {
-            StoredValues(error = "تعذر فك تشفير الإعدادات المحفوظة: ${error.message ?: "خطأ تخزين"}")
+    var loadedValues by remember { mutableStateOf<StoredValues?>(null) }
+    LaunchedEffect(secureSettings) {
+        loadedValues = withContext(Dispatchers.IO) {
+            try {
+                StoredValues(
+                    baseUrl = secureSettings.get(KEY_BASE_URL) ?: "https://api.openai.com/v1",
+                    model = secureSettings.get(KEY_MODEL).orEmpty(),
+                    apiKey = secureSettings.get(KEY_API_KEY).orEmpty(),
+                    tavilyKey = secureSettings.get(KEY_TAVILY_KEY).orEmpty()
+                )
+            } catch (error: Exception) {
+                StoredValues(error = "تعذر فك تشفير الإعدادات المحفوظة: ${error.message ?: "خطأ تخزين"}")
+            }
         }
     }
 
+    val initialValues = loadedValues
+    if (initialValues == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+    NabdAgentAppContent(secureSettings, initialValues)
+}
+
+@Composable
+private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: StoredValues) {
     var baseUrl by remember { mutableStateOf(loadedValues.baseUrl) }
     var model by remember { mutableStateOf(loadedValues.model) }
     var apiKey by remember { mutableStateOf(loadedValues.apiKey) }
@@ -93,6 +109,7 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
     var page by remember { mutableStateOf("chat") }
     var draft by remember { mutableStateOf("") }
     var isWorking by remember { mutableStateOf(false) }
+    var isSavingSettings by remember { mutableStateOf(false) }
     var requestError by remember { mutableStateOf<String?>(null) }
     val chatLines = remember { mutableStateListOf<ChatLine>() }
     val history = remember { mutableListOf<JsonObject>() }
@@ -134,18 +151,30 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
             tavilyKey = tavilyKey,
             onTavilyKeyChange = { tavilyKey = it },
             error = settingsError,
+            isSaving = isSavingSettings,
             onSave = {
-                try {
-                    secureSettings.put(KEY_BASE_URL, baseUrl.trim())
-                    secureSettings.put(KEY_MODEL, model.trim())
-                    if (apiKey.isBlank()) secureSettings.remove(KEY_API_KEY)
-                    else secureSettings.put(KEY_API_KEY, apiKey)
-                    if (tavilyKey.isBlank()) secureSettings.remove(KEY_TAVILY_KEY)
-                    else secureSettings.put(KEY_TAVILY_KEY, tavilyKey)
-                    settingsError = null
-                    page = "chat"
-                } catch (error: Exception) {
-                    settingsError = "تعذر حفظ الإعدادات المشفرة: ${error.message ?: "خطأ تخزين"}"
+                if (!isSavingSettings) {
+                    isSavingSettings = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                secureSettings.put(KEY_BASE_URL, baseUrl.trim())
+                                secureSettings.put(KEY_MODEL, model.trim())
+                                if (apiKey.isBlank()) secureSettings.remove(KEY_API_KEY)
+                                else secureSettings.put(KEY_API_KEY, apiKey)
+                                if (tavilyKey.isBlank()) secureSettings.remove(KEY_TAVILY_KEY)
+                                else secureSettings.put(KEY_TAVILY_KEY, tavilyKey)
+                            }
+                            settingsError = null
+                            page = "chat"
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            settingsError = "تعذر حفظ الإعدادات المشفرة: ${error.message ?: "خطأ تخزين"}"
+                        } finally {
+                            isSavingSettings = false
+                        }
+                    }
                 }
             },
             onBack = { page = "chat" }
@@ -383,6 +412,7 @@ private fun SettingsScreen(
     tavilyKey: String,
     onTavilyKeyChange: (String) -> Unit,
     error: String?,
+    isSaving: Boolean,
     onSave: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -399,8 +429,9 @@ private fun SettingsScreen(
         Column(
             modifier = Modifier
                 .padding(padding)
-                .padding(horizontal = 20.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Spacer(Modifier.height(8.dp))
@@ -447,14 +478,18 @@ private fun SettingsScreen(
             error?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onSave,
+                enabled = !isSaving,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text("حفظ الإعدادات", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (isSaving) "جارٍ الحفظ…" else "حفظ الإعدادات",
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
             Spacer(Modifier.height(16.dp))
         }
