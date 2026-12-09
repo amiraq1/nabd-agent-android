@@ -44,18 +44,22 @@ class AgentLoop(
         require(config.baseUrl.isNotBlank()) { "أدخل عنوان الخدمة أولاً" }
         require(config.model.isNotBlank()) { "أدخل اسم النموذج أولاً" }
         require(config.apiKey.isNotBlank()) { "أدخل مفتاح API أولاً" }
+        val turnStartSize = history.size
         history.add(buildJsonObject {
             put("role", JsonPrimitive("user"))
             put("content", JsonPrimitive(userMessage))
         })
+        var hasValidAssistantResponse = false
 
+        try {
         while (true) {
             val responseText = callModel(config, buildRequest(config, history))
             val root = json.parseToJsonElement(responseText).jsonObject
             val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                ?: return "خطأ: لم يُرجع المزود أي اختيار."
+                ?: error("خطأ: لم يُرجع المزود أي اختيار.")
             val message = choice["message"]?.jsonObject
-                ?: return "خطأ: استجابة المزود لا تحتوي على رسالة."
+                ?: error("خطأ: استجابة المزود لا تحتوي على رسالة.")
+            hasValidAssistantResponse = true
             val content = (message["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val toolCalls = message["tool_calls"] as? JsonArray
 
@@ -96,7 +100,13 @@ class AgentLoop(
                 }
 
                 // No tool can execute until an explicit approval is granted.
-                if (!approvalGate.request(name, argsMap)) {
+                val approved = try {
+                    approvalGate.request(name, argsMap)
+                } catch (cancelled: CancellationException) {
+                    addToolReply(history, callId, name, "[لم تُنفذ الأداة: أُلغي طلب الموافقة]")
+                    throw cancelled
+                }
+                if (!approved) {
                     addToolReply(history, callId, name, "[رُفض تنفيذ الأداة من المستخدم]")
                     continue
                 }
@@ -105,12 +115,24 @@ class AgentLoop(
                     val result = tool.execute(args)
                     addToolReply(history, callId, name, wrapUntrusted(result))
                 } catch (cancelled: CancellationException) {
+                    addToolReply(history, callId, name, "[أُلغي تنفيذ الأداة قبل اكتماله]")
                     throw cancelled
                 } catch (e: Exception) {
                     addToolReply(history, callId, name, "خطأ في الأداة: ${e.message ?: "تعذر التنفيذ"}")
                 }
             }
         }
+        } catch (cancelled: CancellationException) {
+            if (!hasValidAssistantResponse) rollbackTurn(history, turnStartSize)
+            throw cancelled
+        } catch (error: Exception) {
+            if (!hasValidAssistantResponse) rollbackTurn(history, turnStartSize)
+            throw error
+        }
+    }
+
+    private fun rollbackTurn(history: MutableList<JsonObject>, startSize: Int) {
+        while (history.size > startSize) history.removeAt(history.lastIndex)
     }
 
     private fun addToolReply(history: MutableList<JsonObject>, callId: String, name: String, content: String) {
