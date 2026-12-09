@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class ChatLine(val fromUser: Boolean, val text: String)
+private data class ChatLine(val id: Long, val fromUser: Boolean, val text: String)
 
 private data class StoredValues(
     val baseUrl: String = "https://api.openai.com/v1",
@@ -112,6 +112,7 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
     var isSavingSettings by remember { mutableStateOf(false) }
     var requestError by remember { mutableStateOf<String?>(null) }
     val chatLines = remember { mutableStateListOf<ChatLine>() }
+    var nextChatLineId by remember { mutableStateOf(0L) }
     val history = remember { mutableListOf<JsonObject>() }
     val approvalState = remember { mutableStateOf<PendingApproval?>(null) }
     val scope = rememberCoroutineScope()
@@ -192,7 +193,7 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                 if (message.isNotEmpty() && !isWorking) {
                     draft = ""
                     requestError = null
-                    chatLines.add(ChatLine(fromUser = true, text = message))
+                    chatLines.add(ChatLine(id = nextChatLineId++, fromUser = true, text = message))
                     isWorking = true
                     scope.launch {
                         try {
@@ -205,7 +206,7 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                                 userMessage = message,
                                 history = history
                             )
-                            chatLines.add(ChatLine(fromUser = false, text = response))
+                            chatLines.add(ChatLine(id = nextChatLineId++, fromUser = false, text = response))
                         } catch (error: Exception) {
                             requestError = error.message ?: "تعذر إكمال الطلب."
                         } finally {
@@ -351,7 +352,7 @@ private fun ChatScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(chatLines) { line ->
+                items(chatLines, key = { line -> line.id }) { line ->
                     ChatBubble(line)
                 }
                 if (isWorking) {
