@@ -1,0 +1,12 @@
+# Gradle and Kotlin build state
+.gradle/
+.kotlin/
+**/build/
+
+# Local Android SDK configuration; never commit machine-specific paths
+local.properties
+
+# IDE and operating-system files
+.idea/
+*.iml
+.DS_Store
