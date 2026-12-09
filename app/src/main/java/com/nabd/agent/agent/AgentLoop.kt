@@ -34,7 +34,9 @@ class AgentLoop(
     private val maxToolCallsPerTurn: Int = MAX_TOOL_CALLS_PER_TURN,
     private val maxConsecutiveRejections: Int = MAX_CONSECUTIVE_REJECTIONS,
     private val maxTurnMillis: Long = MAX_TURN_MILLIS,
-    private val maxTokens: Int = DEFAULT_MAX_TOKENS
+    private val maxTokens: Int = DEFAULT_MAX_TOKENS,
+    private val maxHistoryChars: Int = MAX_HISTORY_CHARS,
+    private val maxStoredToolResultChars: Int = MAX_STORED_TOOL_RESULT_CHARS
 ) {
     data class Config(
         val baseUrl: String,
@@ -67,14 +69,18 @@ class AgentLoop(
     private suspend fun runTurn(
         config: Config,
         history: MutableList<JsonObject>,
-        turnStartSize: Int
+        turnStartIndex: Int
     ): String {
+        // Trimming can drop entries that sit before the current turn, so the rollback anchor
+        // has to move with them or rollbackTurn would cut in the wrong place.
+        var turnStart = turnStartIndex
         var step = 0
         var toolCallCount = 0
         var consecutiveRejections = 0
         try {
         while (step < maxSteps) {
             step++
+            turnStart = trimHistory(history, turnStart)
             val responseText = callModel(config, buildRequest(config, history))
             val root = json.parseToJsonElement(responseText).jsonObject
             val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
@@ -146,7 +152,7 @@ class AgentLoop(
 
                 try {
                     val result = tool.execute(args)
-                    addToolReply(history, callId, name, wrapUntrusted(result))
+                    addToolReply(history, callId, name, wrapUntrusted(capToolResult(result)))
                 } catch (cancelled: CancellationException) {
                     addToolReply(history, callId, name, "[أُلغي تنفيذ الأداة قبل اكتماله]")
                     throw cancelled
@@ -158,16 +164,77 @@ class AgentLoop(
         sealPendingToolCalls(history, "تجاوز الحد الأقصى للخطوات")
         return "توقف التنفيذ: تجاوز الحد الأقصى للخطوات ($maxSteps)."
         } catch (cancelled: CancellationException) {
-            rollbackTurn(history, turnStartSize)
+            rollbackTurn(history, turnStart)
             throw cancelled
         } catch (error: Exception) {
-            rollbackTurn(history, turnStartSize)
+            rollbackTurn(history, turnStart)
             throw error
         }
     }
 
     private fun rollbackTurn(history: MutableList<JsonObject>, startSize: Int) {
         while (history.size > startSize) history.removeAt(history.lastIndex)
+    }
+
+    /** Caps a tool result before it enters the context, keeping a visible Arabic marker. */
+    private fun capToolResult(result: String): String =
+        if (result.length <= maxStoredToolResultChars) result
+        else result.take(maxStoredToolResultChars) + TOOL_RESULT_TRUNCATION_SUFFIX
+
+    private fun roleOf(message: JsonObject): String? =
+        (message["role"] as? JsonPrimitive)?.contentOrNull
+
+    /**
+     * Keeps the conversation under [maxHistoryChars] without ever splitting an `assistant`
+     * tool-call message from the `tool` replies it announced.
+     *
+     * Returns the possibly shifted index where the current turn starts, so `rollbackTurn`
+     * keeps pointing at the user message of the running turn after older entries are dropped.
+     */
+    private fun trimHistory(history: MutableList<JsonObject>, turnStartIndex: Int): Int {
+        var start = turnStartIndex
+        while (history.sumOf { it.toString().length.toLong() } > maxHistoryChars.toLong()) {
+            val userIndices = history.indices.filter { roleOf(history[it]) == "user" }
+            val lastUserIndex = userIndices.lastOrNull() ?: -1
+            val range: IntRange? = if (lastUserIndex > 0) {
+                // Drop the oldest whole turn: from the front up to the next user message.
+                val end = userIndices.getOrNull(1) ?: lastUserIndex
+                0 until end
+            } else {
+                // Only the running turn is left: drop its oldest tool group, never its user message.
+                oldestToolBlock(history)
+            }
+            if (range == null || range.isEmpty()) return start
+            val dropped = range.last - range.first + 1
+            history.subList(range.first, range.last + 1).clear()
+            start = when {
+                range.last < start -> start - dropped
+                range.first < start -> range.first
+                else -> start
+            }.coerceAtLeast(0)
+        }
+        return start
+    }
+
+    /**
+     * The oldest `assistant` + following `tool` block. The last block is always kept so the
+     * conversation still ends on a coherent tool exchange; returns null when none can go.
+     */
+    private fun oldestToolBlock(history: List<JsonObject>): IntRange? {
+        val blocks = mutableListOf<IntRange>()
+        var index = 0
+        while (index < history.size) {
+            val hasToolCalls = roleOf(history[index]) == "assistant" && history[index]["tool_calls"] != null
+            if (hasToolCalls) {
+                var end = index + 1
+                while (end < history.size && roleOf(history[end]) == "tool") end++
+                blocks += index until end
+                index = end
+            } else {
+                index++
+            }
+        }
+        return blocks.dropLast(1).firstOrNull()
     }
 
     private fun addToolReply(history: MutableList<JsonObject>, callId: String, name: String, content: String) {
@@ -261,7 +328,10 @@ class AgentLoop(
         const val MAX_CONSECUTIVE_REJECTIONS = 3
         const val MAX_TURN_MILLIS = 10 * 60 * 1000L
         const val DEFAULT_MAX_TOKENS = 2048
+        const val MAX_HISTORY_CHARS = 60_000
+        const val MAX_STORED_TOOL_RESULT_CHARS = 12_000
         const val TURN_TIMEOUT_MESSAGE = "توقف التنفيذ: انتهت المهلة القصوى للدور."
+        private const val TOOL_RESULT_TRUNCATION_SUFFIX = "\n[...تم اقتطاع بقية المحتوى]"
 
         val DEFAULT_SYSTEM = """
             أنت وكيل ذكاء اصطناعي شخصي حذر يعمل على جهاز المستخدم.
