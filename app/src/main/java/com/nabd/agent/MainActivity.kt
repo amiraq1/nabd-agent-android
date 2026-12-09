@@ -3,6 +3,8 @@ package com.nabd.agent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -191,13 +193,24 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
             onDismissRequest = { pending.decision.complete(false) },
             title = { Text("هل تسمح بتنفيذ الأداة؟", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text("الأداة: ${pending.toolName}")
                     Text("المدخلات:")
                     pending.args.forEach { (key, value) ->
-                        Text("• $key: $value", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "• $key: $value",
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                     Text("لن تُنفّذ الأداة إلا بعد اختيار السماح.")
+                    Text("إن لم تستجب خلال دقيقتين، سيُرفض الطلب تلقائيًا.")
                 }
             },
             confirmButton = {
