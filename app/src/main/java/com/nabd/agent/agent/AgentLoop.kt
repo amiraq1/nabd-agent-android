@@ -1,5 +1,6 @@
 package com.nabd.agent.agent
 
+import com.nabd.agent.net.awaitResponse
 import com.nabd.agent.security.ApprovalGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -247,7 +248,7 @@ class AgentLoop(
             .header("Content-Type", "application/json")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse().use { response ->
             val responseBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) error("HTTP ${response.code}: ${responseBody.take(1000)}")
             responseBody.ifBlank { error("استجابة المزود فارغة") }

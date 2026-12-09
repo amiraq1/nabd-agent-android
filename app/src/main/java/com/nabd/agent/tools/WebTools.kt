@@ -1,6 +1,8 @@
 package com.nabd.agent.tools
 
 import com.nabd.agent.agent.AgentTool
+import com.nabd.agent.net.awaitResponse
+import com.nabd.agent.net.readUtf8Bounded
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -22,7 +24,6 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.net.URI
 import java.net.UnknownHostException
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 /** Tavily web search. The separate key is supplied only at execution time. */
@@ -58,18 +59,25 @@ class TavilySearchTool(
             .url("https://api.tavily.com/search")
             .post(Json.encodeToString(JsonObject.serializer(), body).toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) return@withContext "Tavily أعاد HTTP ${response.code}."
-            response.body?.string()?.take(MAX_RESULT_CHARS) ?: "الاستجابة فارغة."
+            val responseBody = response.body ?: return@withContext "الاستجابة فارغة."
+            responseBody.source()
+                .readUtf8Bounded(MAX_TAVILY_RESPONSE_BYTES)
+                .text
+                .take(MAX_RESULT_CHARS)
+                .ifEmpty { "الاستجابة فارغة." }
         }
     }
 
     companion object {
         private const val MAX_RESULT_CHARS = 50_000
+        private const val MAX_TAVILY_RESPONSE_BYTES = 256 * 1024L
         fun defaultClient() = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 }
@@ -131,7 +139,7 @@ class FetchUrlTool(
             var redirectTo: URI? = null
             var pageText: String? = null
             var failure: String? = null
-            pinnedClient.newCall(request).execute().use { response ->
+            pinnedClient.newCall(request).awaitResponse().use { response ->
                 if (response.isRedirect) {
                     if (redirectCount == MAX_REDIRECTS) {
                         failure = "تجاوز الرابط الحد الأقصى للتحويلات."
@@ -155,11 +163,11 @@ class FetchUrlTool(
                     if (body == null) {
                         failure = "استجابة الصفحة فارغة."
                     } else {
-                        val bytes = body.source().readByteArray(MAX_RESPONSE_BYTES.toLong() + 1L)
-                        if (bytes.size > MAX_RESPONSE_BYTES) {
+                        val bounded = body.source().readUtf8Bounded(MAX_RESPONSE_BYTES.toLong())
+                        if (bounded.truncated) {
                             failure = "حُظرت الاستجابة لأنها تتجاوز 1 ميغابايت."
                         } else {
-                            pageText = String(bytes, StandardCharsets.UTF_8).take(MAX_MODEL_CHARS)
+                            pageText = bounded.text.take(MAX_MODEL_CHARS)
                         }
                     }
                 }
