@@ -83,6 +83,8 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
                     apiKey = secureSettings.get(KEY_API_KEY).orEmpty(),
                     tavilyKey = secureSettings.get(KEY_TAVILY_KEY).orEmpty()
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 StoredValues(error = "تعذر فك تشفير الإعدادات المحفوظة: ${error.message ?: "خطأ تخزين"}")
             }
