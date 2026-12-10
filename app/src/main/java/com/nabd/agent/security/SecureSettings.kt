@@ -75,7 +75,7 @@ class SecureSettings internal constructor(
     private val store: KeyValueStore,
     private val keyProvider: () -> SecretKey,
     private val deleteKey: () -> Unit
-) {
+) : SecureSettingsStore {
     constructor(context: Context) : this(
         store = SharedPreferencesStore(context),
         keyProvider = AndroidKeystoreKeys::getOrCreate,
@@ -92,7 +92,7 @@ class SecureSettings internal constructor(
      * Never throws: a storage or crypto failure is reported as [ReadResult.Corrupted] so the UI
      * can offer a recovery path instead of crashing or failing silently.
      */
-    fun read(name: String): ReadResult {
+    override fun read(name: String): ReadResult {
         val encoded = try {
             store.read(name)
         } catch (_: Exception) {
@@ -122,7 +122,7 @@ class SecureSettings internal constructor(
     /** Backwards-compatible accessor: `null` for both missing and corrupted values. */
     fun get(name: String): String? = (read(name) as? ReadResult.Found)?.value
 
-    fun put(name: String, value: String) {
+    override fun put(name: String, value: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, keyProvider())
         cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
@@ -133,7 +133,7 @@ class SecureSettings internal constructor(
         }
     }
 
-    fun remove(name: String) {
+    override fun remove(name: String) {
         check(store.remove(name)) { "تعذر حذف الإعداد" }
     }
 
@@ -141,7 +141,7 @@ class SecureSettings internal constructor(
      * Recovery path: drop every stored value and the Keystore key, so the next write starts
      * from a fresh, valid key. Never throws — it is the last resort of a broken install.
      */
-    fun clearAll() {
+    override fun clearAll() {
         runCatching { store.clear() }
         runCatching { deleteKey() }
     }
