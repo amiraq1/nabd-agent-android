@@ -4,6 +4,7 @@ import com.nabd.agent.net.awaitResponse
 import com.nabd.agent.security.ApprovalGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
@@ -21,7 +22,9 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** Manual agent loop for any OpenAI-compatible chat-completions endpoint. */
@@ -37,7 +40,8 @@ class AgentLoop(
     private val maxTokens: Int = DEFAULT_MAX_TOKENS,
     private val maxHistoryChars: Int = MAX_HISTORY_CHARS,
     private val maxStoredToolResultChars: Int = MAX_STORED_TOOL_RESULT_CHARS,
-    private val nonceProvider: () -> String = { generateNonce() }
+    private val nonceProvider: () -> String = { generateNonce() },
+    private val delayMillis: suspend (Long) -> Unit = { delay(it) }
 ) {
     data class Config(
         val baseUrl: String,
@@ -87,11 +91,15 @@ class AgentLoop(
             step++
             turnStart = trimHistory(history, turnStart)
             val responseText = callModel(config, buildRequest(config, history))
-            val root = json.parseToJsonElement(responseText).jsonObject
+            val root = try {
+                json.parseToJsonElement(responseText).jsonObject
+            } catch (error: IllegalArgumentException) {
+                throw AgentException(AgentError.Protocol, error)
+            }
             val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                ?: error("خطأ: لم يُرجع المزود أي اختيار.")
+                ?: throw AgentException(AgentError.Protocol)
             val message = choice["message"]?.jsonObject
-                ?: error("خطأ: استجابة المزود لا تحتوي على رسالة.")
+                ?: throw AgentException(AgentError.Protocol)
             val content = (message["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val toolCalls = message["tool_calls"] as? JsonArray
 
@@ -328,14 +336,58 @@ class AgentLoop(
             .header("Content-Type", "application/json")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(request).awaitResponse().use { response ->
-            val responseBody = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("HTTP ${response.code}: ${responseBody.take(1000)}")
-            responseBody.ifBlank { error("استجابة المزود فارغة") }
+
+        var lastStatus = 0
+        for (attempt in 1..MAX_MODEL_ATTEMPTS) {
+            val response = executeModelRequest(request)
+            val status = response.code
+            val retryAfter = response.header("Retry-After")
+            // The body is read only to discard it: it never leaves this function.
+            val responseBody = response.use { it.body?.string().orEmpty() }
+
+            if (status in 200..299) {
+                if (responseBody.isBlank()) throw AgentException(AgentError.Protocol)
+                return@withContext responseBody
+            }
+
+            lastStatus = status
+            if (status !in RETRYABLE_STATUS_CODES) throw AgentException(AgentError.Http(status))
+            if (attempt < MAX_MODEL_ATTEMPTS) {
+                delayMillis(retryDelayMillis(attempt, retryAfter))
+            }
         }
+        throw AgentException(AgentError.Http(lastStatus))
+    }
+
+    private suspend fun executeModelRequest(request: Request): Response =
+        try {
+            client.newCall(request).awaitResponse()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: IOException) {
+            throw AgentException(AgentError.Network, error)
+        }
+
+    /**
+     * Honours `Retry-After` when it is a sane number of seconds, otherwise backs off 500ms then
+     * 2s. The ceiling stops a hostile server from parking the turn for hours.
+     */
+    private fun retryDelayMillis(attempt: Int, retryAfter: String?): Long {
+        val seconds = retryAfter?.trim()?.toLongOrNull()
+        if (seconds != null && seconds >= 0) {
+            return (seconds * 1_000L).coerceIn(0L, MAX_RETRY_AFTER_MILLIS)
+        }
+        return when (attempt) {
+            1 -> 500L
+            else -> 2_000L
+        }.coerceAtMost(MAX_RETRY_AFTER_MILLIS)
     }
 
     companion object {
+        const val MAX_MODEL_ATTEMPTS = 3
+        const val MAX_RETRY_AFTER_MILLIS = 15_000L
+        private val RETRYABLE_STATUS_CODES = setOf(429, 500, 502, 503, 504)
+
         const val MAX_STEPS = 8
         const val MAX_TOOL_CALLS_PER_TURN = 12
         const val MAX_CONSECUTIVE_REJECTIONS = 3

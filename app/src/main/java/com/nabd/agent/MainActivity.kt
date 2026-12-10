@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.nabd.agent.agent.AgentException
 import com.nabd.agent.agent.AgentLoop
 import com.nabd.agent.agent.ToolRegistry
 import com.nabd.agent.security.ApprovalDisplaySanitizer
@@ -61,6 +62,8 @@ class MainActivity : ComponentActivity() {
 private data class ChatLine(val id: Long, val fromUser: Boolean, val text: String)
 
 private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+private const val GENERIC_REQUEST_ERROR = "تعذّر إكمال الطلب."
 
 private const val CORRUPTED_SETTINGS_MESSAGE =
     "تعذّر فك تشفير الإعدادات المحفوظة. يمكنك مسح الإعدادات التالفة وإعادة إدخالها."
@@ -225,7 +228,14 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                                     )
                                 },
                                 onError = { error ->
-                                    requestError = error.message ?: "تعذر إكمال الطلب."
+                                    // Only our own Arabic messages reach the user; raw exception
+                                    // text (provider bodies, English I/O errors) never does.
+                                    requestError = when (error) {
+                                        is AgentException -> error.error.arabicMessage
+                                        is IllegalArgumentException ->
+                                            error.message ?: GENERIC_REQUEST_ERROR
+                                        else -> GENERIC_REQUEST_ERROR
+                                    }
                                 }
                             )
                             if (response != null) {

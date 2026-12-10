@@ -155,7 +155,8 @@ class AgentLoopHistoryTrimTest {
 
         val error = runCatching { loop.run(config, "المهمة الجديدة", history) }.exceptionOrNull()
 
-        assertTrue("استثناء غير متوقع: $error", error is IOException)
+        assertTrue("استثناء غير متوقع: $error", error is AgentException)
+        assertEquals(AgentError.Network, (error as AgentException).error)
         assertTrue(
             "بقي أثر من الدور الفاشل: ${history.map(::roleOf)}",
             history.none { contentOf(it).contains("المهمة الجديدة") }
