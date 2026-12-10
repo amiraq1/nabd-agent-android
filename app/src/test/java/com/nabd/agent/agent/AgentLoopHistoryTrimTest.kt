@@ -53,12 +53,17 @@ class AgentLoopHistoryTrimTest {
         assertEquals("تم", result)
         val toolMessage = history.first { roleOf(it) == "tool" }
         val content = contentOf(toolMessage)
-        assertTrue("فُقدت علامة البداية", content.contains("<<<UNTRUSTED_EXTERNAL_DATA>>>"))
-        assertTrue("فُقدت علامة النهاية", content.contains("<<<END_UNTRUSTED_EXTERNAL_DATA>>>"))
+        // The fence now carries a per-run nonce (M-02), so match it with an optional suffix.
+        val opener = Regex("<<<UNTRUSTED_EXTERNAL_DATA(?::[0-9a-f]+)?>>>")
+        val closer = Regex("<<<END_UNTRUSTED_EXTERNAL_DATA(?::[0-9a-f]+)?>>>")
+        val openerMatch = opener.find(content)
+        val closerMatch = closer.find(content)
+        assertTrue("فُقدت علامة البداية", openerMatch != null)
+        assertTrue("فُقدت علامة النهاية", closerMatch != null)
         assertTrue("لا توجد لاحقة اقتطاع عربية", content.contains("تم اقتطاع"))
         val payload = content
-            .substringAfter("<<<UNTRUSTED_EXTERNAL_DATA>>>")
-            .substringBefore("<<<END_UNTRUSTED_EXTERNAL_DATA>>>")
+            .substringAfter(openerMatch!!.value)
+            .substringBefore(closerMatch!!.value)
             .trim()
         assertTrue("لم يُقتطع المحتوى: ${payload.length}", payload.length <= 160)
         assertTrue("اقتُطع أكثر من اللازم: ${payload.length}", payload.length >= 100)

@@ -18,13 +18,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.nabd.agent.agent.AgentLoop
 import com.nabd.agent.agent.ToolRegistry
+import com.nabd.agent.security.ApprovalDisplaySanitizer
 import com.nabd.agent.security.ApprovalGate
 import com.nabd.agent.security.SecureSettings
 import com.nabd.agent.tools.FetchUrlTool
@@ -239,13 +242,32 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("الأداة: ${pending.toolName}")
+                    Text("الأداة: ${ApprovalDisplaySanitizer.sanitizeForDisplay(pending.toolName)}")
+                    pending.args["url"]?.let { rawUrl ->
+                        // Shown LTR and isolated so RTL layout cannot reorder the host visually.
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                "المضيف المستهدف: ${ApprovalDisplaySanitizer.extractTargetHost(rawUrl) ?: "(رابط غير صالح)"}",
+                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    textDirection = TextDirection.Ltr
+                                )
+                            )
+                        }
+                    }
                     Text("المدخلات:")
                     pending.args.forEach { (key, value) ->
+                        val isUrl = key == "url"
                         Text(
-                            "• $key: $value",
+                            "• ${ApprovalDisplaySanitizer.sanitizeForDisplay(key)}: " +
+                                ApprovalDisplaySanitizer.sanitizeForDisplay(value),
                             modifier = Modifier.fillMaxWidth(),
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = if (isUrl) FontFamily.Monospace else FontFamily.Default,
+                                textDirection = if (isUrl) TextDirection.Ltr else TextDirection.Content
+                            )
                         )
                     }
                     Text("لن تُنفّذ الأداة إلا بعد اختيار السماح.")
