@@ -1,6 +1,7 @@
 package com.nabd.agent
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
@@ -11,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,6 +38,8 @@ import com.nabd.agent.tools.TavilySearchTool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -43,6 +47,11 @@ import kotlinx.serialization.json.JsonObject
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keeps the conversation out of screenshots and the recents thumbnail.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
         val secureSettings = SecureSettings(applicationContext)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -64,6 +73,13 @@ private data class ChatLine(val id: Long, val fromUser: Boolean, val text: Strin
 private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 private const val GENERIC_REQUEST_ERROR = "تعذّر إكمال الطلب."
+
+/** Must stay in sync with `ApprovalGate.DEFAULT_TIMEOUT_MILLIS`. */
+private const val APPROVAL_TIMEOUT_SECONDS = 120
+
+private const val NETWORK_EGRESS_DISCLOSURE =
+    "يُرسل نص محادثتك ومحتوى الصفحات التي تجلبها إلى مزوّد النموذج الذي تُحدّده. " +
+        "لا يُخزَّن شيء على أي خادم يملكه التطبيق."
 
 private const val CORRUPTED_SETTINGS_MESSAGE =
     "تعذّر فك تشفير الإعدادات المحفوظة. يمكنك مسح الإعدادات التالفة وإعادة إدخالها."
@@ -143,7 +159,9 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
             try {
                 request.decision.await()
             } finally {
-                withContext(Dispatchers.Main.immediate) {
+                // NonCancellable: on timeout the gate cancels this coroutine, and a cancelled
+                // scope would skip the dispatch, leaving a dead dialog on screen.
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
                     if (approvalState.value === request) approvalState.value = null
                 }
             }
@@ -206,6 +224,14 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
             isWorking = isWorking,
             requestError = requestError,
             onOpenSettings = { page = "settings" },
+            onClearConversation = {
+                if (!isWorking) {
+                    chatLines.clear()
+                    history.clear()
+                    requestError = null
+                    draft = ""
+                }
+            },
             onSend = {
                 val message = draft.trim()
                 if (message.isNotEmpty() && !isWorking) {
@@ -278,6 +304,15 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
     }
 
     approvalState.value?.let { pending ->
+        // Mirrors ApprovalGate.DEFAULT_TIMEOUT_MILLIS; the gate owns the real deadline and the
+        // counter below is only its visual echo.
+        var secondsLeft by remember(pending) { mutableIntStateOf(APPROVAL_TIMEOUT_SECONDS) }
+        LaunchedEffect(pending) {
+            while (secondsLeft > 0) {
+                delay(1_000L)
+                secondsLeft--
+            }
+        }
         AlertDialog(
             onDismissRequest = { pending.decision.complete(false) },
             title = { Text("هل تسمح بتنفيذ الأداة؟", fontWeight = FontWeight.Bold) },
@@ -319,15 +354,29 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                     }
                     Text("لن تُنفّذ الأداة إلا بعد اختيار السماح.")
                     Text("إن لم تستجب خلال دقيقتين، سيُرفض الطلب تلقائيًا.")
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { secondsLeft / APPROVAL_TIMEOUT_SECONDS.toFloat() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "الوقت المتبقي: $secondsLeft ثانية",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center
+                    )
                 }
             },
+            // The safe choice is the visually dominant one: refusing is the filled button, while
+            // granting a network-capable tool takes a deliberate tap on the quieter control.
             confirmButton = {
-                Button(onClick = { pending.decision.complete(true) }) {
-                    Text("السماح مرة واحدة")
-                }
+                Button(onClick = { pending.decision.complete(false) }) { Text("رفض") }
             },
             dismissButton = {
-                TextButton(onClick = { pending.decision.complete(false) }) { Text("رفض") }
+                TextButton(onClick = { pending.decision.complete(true) }) {
+                    Text("السماح مرة واحدة")
+                }
             }
         )
     }
@@ -342,6 +391,7 @@ private fun ChatScreen(
     isWorking: Boolean,
     requestError: String?,
     onOpenSettings: () -> Unit,
+    onClearConversation: () -> Unit,
     onSend: () -> Unit
 ) {
     Scaffold(
@@ -358,6 +408,12 @@ private fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onClearConversation,
+                        enabled = !isWorking && chatLines.isNotEmpty()
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = "مسح المحادثة")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "الإعدادات")
                     }
@@ -554,6 +610,17 @@ private fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    NETWORK_EGRESS_DISCLOSURE,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
             error?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
