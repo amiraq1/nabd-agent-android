@@ -1,6 +1,8 @@
 package com.nabd.agent.tools
 
 import com.nabd.agent.agent.AgentTool
+import com.nabd.agent.net.awaitResponse
+import com.nabd.agent.net.readUtf8Bounded
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -11,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.Dns
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,7 +25,6 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.net.URI
 import java.net.UnknownHostException
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 /** Tavily web search. The separate key is supplied only at execution time. */
@@ -58,38 +60,47 @@ class TavilySearchTool(
             .url("https://api.tavily.com/search")
             .post(Json.encodeToString(JsonObject.serializer(), body).toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) return@withContext "Tavily أعاد HTTP ${response.code}."
-            response.body?.string()?.take(MAX_RESULT_CHARS) ?: "الاستجابة فارغة."
+            val responseBody = response.body ?: return@withContext "الاستجابة فارغة."
+            responseBody.source()
+                .readUtf8Bounded(MAX_TAVILY_RESPONSE_BYTES)
+                .text
+                .take(MAX_RESULT_CHARS)
+                .ifEmpty { "الاستجابة فارغة." }
         }
     }
 
     companion object {
         private const val MAX_RESULT_CHARS = 50_000
+        private const val MAX_TAVILY_RESPONSE_BYTES = 256 * 1024L
         fun defaultClient() = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 }
 
 /**
- * Fetches public HTTP(S) pages only. DNS answers are checked and pinned for each request,
- * redirects are revalidated, and response bytes are bounded before decoding.
+ * Fetches public HTTPS pages only. Scheme, port and content type are enforced before any byte is
+ * decoded, DNS answers are checked and pinned for each request, redirects are revalidated, and
+ * response bytes are bounded before decoding.
  */
 class FetchUrlTool(
     private val client: OkHttpClient = defaultClient(),
     private val addressGuard: HttpAddressGuard = HttpAddressGuard()
 ) : AgentTool {
     override val name = "fetch_url"
-    override val description = "اجلب نص صفحة HTTP/HTTPS عامة. تُحظر العناوين المحلية والخاصة."
+    override val description =
+        "اجلب نص صفحة HTTPS عامة. تُحظر العناوين المحلية والخاصة والمنافذ غير المسموحة."
     override val parametersSchema: JsonElement = buildJsonObject {
         put("type", JsonPrimitive("object"))
         put("properties", buildJsonObject {
             put("url", buildJsonObject {
                 put("type", JsonPrimitive("string"))
-                put("description", JsonPrimitive("رابط HTTP/HTTPS عام"))
+                put("description", JsonPrimitive("رابط HTTPS عام"))
             })
         })
         put("required", kotlinx.serialization.json.buildJsonArray { add(JsonPrimitive("url")) })
@@ -106,8 +117,13 @@ class FetchUrlTool(
         }
 
         for (redirectCount in 0..MAX_REDIRECTS) {
+            // network_security_config forbids cleartext, so http would fail later with an opaque
+            // platform error; refuse it here with a message the user can act on.
+            if (!current.scheme.equals("https", ignoreCase = true)) {
+                return@withContext "يُسمح فقط بروابط HTTPS."
+            }
             val resolved = addressGuard.resolvePublicAddresses(current)
-                ?: return@withContext "حُظر الرابط: عنوان خاص أو محلي أو غير صالح."
+                ?: return@withContext "حُظر الرابط: عنوان خاص أو محلي، أو منفذ غير مسموح."
             val host = current.host.removeBrackets()
             val pinnedClient = client.newBuilder()
                 .proxy(Proxy.NO_PROXY)
@@ -131,7 +147,7 @@ class FetchUrlTool(
             var redirectTo: URI? = null
             var pageText: String? = null
             var failure: String? = null
-            pinnedClient.newCall(request).execute().use { response ->
+            pinnedClient.newCall(request).awaitResponse().use { response ->
                 if (response.isRedirect) {
                     if (redirectCount == MAX_REDIRECTS) {
                         failure = "تجاوز الرابط الحد الأقصى للتحويلات."
@@ -155,11 +171,22 @@ class FetchUrlTool(
                     if (body == null) {
                         failure = "استجابة الصفحة فارغة."
                     } else {
-                        val bytes = body.source().readByteArray(MAX_RESPONSE_BYTES.toLong() + 1L)
-                        if (bytes.size > MAX_RESPONSE_BYTES) {
-                            failure = "حُظرت الاستجابة لأنها تتجاوز 1 ميغابايت."
+                        val mediaType = body.contentType()
+                        if (!isTextualContent(mediaType)) {
+                            val label = mediaType?.let { "${it.type}/${it.subtype}" } ?: "غير محدد"
+                            failure = "نوع المحتوى غير مدعوم ($label)."
                         } else {
-                            pageText = String(bytes, StandardCharsets.UTF_8).take(MAX_MODEL_CHARS)
+                            val bounded = body.source().readUtf8Bounded(MAX_RESPONSE_BYTES.toLong())
+                            if (bounded.truncated) {
+                                failure = "حُظرت الاستجابة لأنها تتجاوز 1 ميغابايت."
+                            } else {
+                                val text = if (isHtmlContent(mediaType)) {
+                                    stripHtmlToText(bounded.text)
+                                } else {
+                                    bounded.text
+                                }
+                                pageText = text.take(MAX_MODEL_CHARS)
+                            }
                         }
                     }
                 }
@@ -195,9 +222,11 @@ class HttpAddressGuard(
 ) {
     fun resolvePublicAddresses(uri: URI): List<InetAddress>? {
         val scheme = uri.scheme?.lowercase() ?: return null
-        if (scheme != "http" && scheme != "https") return null
+        // Cleartext is forbidden by network_security_config, so only https is meaningful here.
+        if (scheme != "https") return null
         if (uri.rawUserInfo != null || uri.host.isNullOrBlank()) return null
-        if (uri.port !in -1..65535 || uri.port == 0) return null
+        val effectivePort = if (uri.port == -1) 443 else uri.port
+        if (effectivePort !in ALLOWED_PORTS) return null
         val host = uri.host.removePrefix("[").removeSuffix("]")
         return try {
             val answers = resolver(host).distinctBy { it.hostAddress }
@@ -246,4 +275,61 @@ class HttpAddressGuard(
         if (b[0] == 0x20 && b[1] == 0x02) return false // 6to4
         return true
     }
+
+    private companion object {
+        /** Web ports only: the tool must not double as a port scanner for arbitrary services. */
+        val ALLOWED_PORTS = setOf(443, 8443)
+    }
 }
+
+private val SCRIPT_BLOCK = Regex("(?is)<script\\b[^>]*>.*?</script\\s*>")
+private val STYLE_BLOCK = Regex("(?is)<style\\b[^>]*>.*?</style\\s*>")
+private val NOSCRIPT_BLOCK = Regex("(?is)<noscript\\b[^>]*>.*?</noscript\\s*>")
+private val HTML_COMMENT = Regex("(?s)<!--.*?-->")
+private val HTML_TAG = Regex("(?s)<[^>]+>")
+private val WHITESPACE = Regex("\\s+")
+
+private val TEXTUAL_APPLICATION_SUBTYPES =
+    setOf("json", "xml", "xhtml+xml", "rss+xml", "atom+xml", "ld+json")
+
+/**
+ * Only textual payloads are allowed into the context. Anything else would either be mojibake or
+ * a smuggling channel for prompt injection carried inside binary metadata.
+ */
+private fun isTextualContent(mediaType: MediaType?): Boolean {
+    if (mediaType == null) return false
+    if (mediaType.type.equals("text", ignoreCase = true)) return true
+    if (!mediaType.type.equals("application", ignoreCase = true)) return false
+    val subtype = mediaType.subtype.lowercase()
+    return subtype in TEXTUAL_APPLICATION_SUBTYPES ||
+        subtype.endsWith("+json") ||
+        subtype.endsWith("+xml")
+}
+
+private fun isHtmlContent(mediaType: MediaType?): Boolean {
+    val subtype = mediaType?.subtype?.lowercase() ?: return false
+    return subtype == "html" || subtype == "xhtml+xml"
+}
+
+/**
+ * Reduces an HTML document to readable text. Applied to HTML/XHTML only: stripping tags from
+ * JSON or plain text would corrupt legitimate `<` and `>` characters.
+ */
+internal fun stripHtmlToText(html: String): String =
+    html
+        .replace(SCRIPT_BLOCK, " ")
+        .replace(STYLE_BLOCK, " ")
+        .replace(NOSCRIPT_BLOCK, " ")
+        .replace(HTML_COMMENT, " ")
+        .replace(HTML_TAG, " ")
+        .let(::decodeBasicEntities)
+        .replace(WHITESPACE, " ")
+        .trim()
+
+private fun decodeBasicEntities(text: String): String =
+    text.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")

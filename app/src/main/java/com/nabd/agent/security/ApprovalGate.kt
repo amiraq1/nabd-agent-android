@@ -27,7 +27,8 @@ class ApprovalGate(
         false
     }
 
-    private companion object {
+    companion object {
+        /** Single source of truth for the approval deadline; the UI countdown derives from it. */
         const val DEFAULT_TIMEOUT_MILLIS = 120_000L
     }
 }

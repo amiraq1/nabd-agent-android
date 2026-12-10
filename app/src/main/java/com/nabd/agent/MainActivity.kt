@@ -1,6 +1,7 @@
 package com.nabd.agent
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
@@ -11,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,13 +20,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.nabd.agent.agent.AgentException
 import com.nabd.agent.agent.AgentLoop
 import com.nabd.agent.agent.ToolRegistry
+import com.nabd.agent.security.ApprovalDisplaySanitizer
 import com.nabd.agent.security.ApprovalGate
 import com.nabd.agent.security.SecureSettings
 import com.nabd.agent.tools.FetchUrlTool
@@ -32,6 +38,8 @@ import com.nabd.agent.tools.TavilySearchTool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -39,6 +47,11 @@ import kotlinx.serialization.json.JsonObject
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keeps the conversation out of screenshots and the recents thumbnail.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
         val secureSettings = SecureSettings(applicationContext)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -57,12 +70,27 @@ class MainActivity : ComponentActivity() {
 
 private data class ChatLine(val id: Long, val fromUser: Boolean, val text: String)
 
+private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+private const val GENERIC_REQUEST_ERROR = "تعذّر إكمال الطلب."
+
+/** Derived, never duplicated: the gate owns the deadline. */
+private val APPROVAL_TIMEOUT_SECONDS: Int = (ApprovalGate.DEFAULT_TIMEOUT_MILLIS / 1_000L).toInt()
+
+private const val NETWORK_EGRESS_DISCLOSURE =
+    "يُرسل نص محادثتك ومحتوى الصفحات التي تجلبها إلى مزوّد النموذج الذي تُحدّده. " +
+        "لا يُخزَّن شيء على أي خادم يملكه التطبيق."
+
+private const val CORRUPTED_SETTINGS_MESSAGE =
+    "تعذّر فك تشفير الإعدادات المحفوظة. يمكنك مسح الإعدادات التالفة وإعادة إدخالها."
+
 private data class StoredValues(
-    val baseUrl: String = "https://api.openai.com/v1",
+    val baseUrl: String = DEFAULT_BASE_URL,
     val model: String = "",
     val apiKey: String = "",
     val tavilyKey: String = "",
-    val error: String? = null
+    val error: String? = null,
+    val corrupted: Boolean = false
 )
 
 private data class PendingApproval(
@@ -76,17 +104,20 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
     var loadedValues by remember { mutableStateOf<StoredValues?>(null) }
     LaunchedEffect(secureSettings) {
         loadedValues = withContext(Dispatchers.IO) {
-            try {
+            val reads = listOf(KEY_BASE_URL, KEY_MODEL, KEY_API_KEY, KEY_TAVILY_KEY)
+                .associateWith { secureSettings.read(it) }
+            if (reads.values.any { it is SecureSettings.ReadResult.Corrupted }) {
+                StoredValues(error = CORRUPTED_SETTINGS_MESSAGE, corrupted = true)
+            } else {
+                fun stored(key: String): String? =
+                    (reads[key] as? SecureSettings.ReadResult.Found)?.value
+
                 StoredValues(
-                    baseUrl = secureSettings.get(KEY_BASE_URL) ?: "https://api.openai.com/v1",
-                    model = secureSettings.get(KEY_MODEL).orEmpty(),
-                    apiKey = secureSettings.get(KEY_API_KEY).orEmpty(),
-                    tavilyKey = secureSettings.get(KEY_TAVILY_KEY).orEmpty()
+                    baseUrl = stored(KEY_BASE_URL) ?: DEFAULT_BASE_URL,
+                    model = stored(KEY_MODEL).orEmpty(),
+                    apiKey = stored(KEY_API_KEY).orEmpty(),
+                    tavilyKey = stored(KEY_TAVILY_KEY).orEmpty()
                 )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                StoredValues(error = "تعذر فك تشفير الإعدادات المحفوظة: ${error.message ?: "خطأ تخزين"}")
             }
         }
     }
@@ -108,13 +139,14 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
     var apiKey by remember { mutableStateOf(loadedValues.apiKey) }
     var tavilyKey by remember { mutableStateOf(loadedValues.tavilyKey) }
     var settingsError by remember { mutableStateOf(loadedValues.error) }
+    var corruptedSettings by remember { mutableStateOf(loadedValues.corrupted) }
     var page by remember { mutableStateOf("chat") }
     var draft by remember { mutableStateOf("") }
     var isWorking by remember { mutableStateOf(false) }
     var isSavingSettings by remember { mutableStateOf(false) }
     var requestError by remember { mutableStateOf<String?>(null) }
     val chatLines = remember { mutableStateListOf<ChatLine>() }
-    var nextChatLineId by remember { mutableStateOf(0L) }
+    var nextChatLineId by remember { mutableLongStateOf(0L) }
     val history = remember { mutableListOf<JsonObject>() }
     val approvalState = remember { mutableStateOf<PendingApproval?>(null) }
     val scope = rememberCoroutineScope()
@@ -127,7 +159,9 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
             try {
                 request.decision.await()
             } finally {
-                withContext(Dispatchers.Main.immediate) {
+                // NonCancellable: on timeout the gate cancels this coroutine, and a cancelled
+                // scope would skip the dispatch, leaving a dead dialog on screen.
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
                     if (approvalState.value === request) approvalState.value = null
                 }
             }
@@ -190,6 +224,14 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
             isWorking = isWorking,
             requestError = requestError,
             onOpenSettings = { page = "settings" },
+            onClearConversation = {
+                if (!isWorking) {
+                    chatLines.clear()
+                    history.clear()
+                    requestError = null
+                    draft = ""
+                }
+            },
             onSend = {
                 val message = draft.trim()
                 if (message.isNotEmpty() && !isWorking) {
@@ -212,7 +254,14 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                                     )
                                 },
                                 onError = { error ->
-                                    requestError = error.message ?: "تعذر إكمال الطلب."
+                                    // Only our own Arabic messages reach the user; raw exception
+                                    // text (provider bodies, English I/O errors) never does.
+                                    requestError = when (error) {
+                                        is AgentException -> error.error.arabicMessage
+                                        is IllegalArgumentException ->
+                                            error.message ?: GENERIC_REQUEST_ERROR
+                                        else -> GENERIC_REQUEST_ERROR
+                                    }
                                 }
                             )
                             if (response != null) {
@@ -227,7 +276,43 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
         )
     }
 
+    if (corruptedSettings) {
+        AlertDialog(
+            onDismissRequest = { corruptedSettings = false },
+            title = { Text("تعذّر فك تشفير الإعدادات", fontWeight = FontWeight.Bold) },
+            text = { Text(CORRUPTED_SETTINGS_MESSAGE) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        corruptedSettings = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) { secureSettings.clearAll() }
+                            baseUrl = DEFAULT_BASE_URL
+                            model = ""
+                            apiKey = ""
+                            tavilyKey = ""
+                            settingsError = null
+                            page = "settings"
+                        }
+                    }
+                ) { Text("مسح وإعادة تعيين") }
+            },
+            dismissButton = {
+                TextButton(onClick = { corruptedSettings = false }) { Text("لاحقاً") }
+            }
+        )
+    }
+
     approvalState.value?.let { pending ->
+        // Mirrors ApprovalGate.DEFAULT_TIMEOUT_MILLIS; the gate owns the real deadline and the
+        // counter below is only its visual echo.
+        var secondsLeft by remember(pending) { mutableIntStateOf(APPROVAL_TIMEOUT_SECONDS) }
+        LaunchedEffect(pending) {
+            while (secondsLeft > 0) {
+                delay(1_000L)
+                secondsLeft--
+            }
+        }
         AlertDialog(
             onDismissRequest = { pending.decision.complete(false) },
             title = { Text("هل تسمح بتنفيذ الأداة؟", fontWeight = FontWeight.Bold) },
@@ -239,26 +324,59 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("الأداة: ${pending.toolName}")
+                    Text("الأداة: ${ApprovalDisplaySanitizer.sanitizeForDisplay(pending.toolName)}")
+                    pending.args["url"]?.let { rawUrl ->
+                        // Shown LTR and isolated so RTL layout cannot reorder the host visually.
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                "المضيف المستهدف: ${ApprovalDisplaySanitizer.extractTargetHost(rawUrl) ?: "(رابط غير صالح)"}",
+                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    textDirection = TextDirection.Ltr
+                                )
+                            )
+                        }
+                    }
                     Text("المدخلات:")
                     pending.args.forEach { (key, value) ->
+                        val isUrl = key == "url"
                         Text(
-                            "• $key: $value",
+                            "• ${ApprovalDisplaySanitizer.sanitizeForDisplay(key)}: " +
+                                ApprovalDisplaySanitizer.sanitizeForDisplay(value),
                             modifier = Modifier.fillMaxWidth(),
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = if (isUrl) FontFamily.Monospace else FontFamily.Default,
+                                textDirection = if (isUrl) TextDirection.Ltr else TextDirection.Content
+                            )
                         )
                     }
                     Text("لن تُنفّذ الأداة إلا بعد اختيار السماح.")
                     Text("إن لم تستجب خلال دقيقتين، سيُرفض الطلب تلقائيًا.")
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { secondsLeft / APPROVAL_TIMEOUT_SECONDS.toFloat() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "الوقت المتبقي: $secondsLeft ثانية",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center
+                    )
                 }
             },
+            // The safe choice is the visually dominant one: refusing is the filled button, while
+            // granting a network-capable tool takes a deliberate tap on the quieter control.
             confirmButton = {
-                Button(onClick = { pending.decision.complete(true) }) {
-                    Text("السماح مرة واحدة")
-                }
+                Button(onClick = { pending.decision.complete(false) }) { Text("رفض") }
             },
             dismissButton = {
-                TextButton(onClick = { pending.decision.complete(false) }) { Text("رفض") }
+                TextButton(onClick = { pending.decision.complete(true) }) {
+                    Text("السماح مرة واحدة")
+                }
             }
         )
     }
@@ -273,6 +391,7 @@ private fun ChatScreen(
     isWorking: Boolean,
     requestError: String?,
     onOpenSettings: () -> Unit,
+    onClearConversation: () -> Unit,
     onSend: () -> Unit
 ) {
     Scaffold(
@@ -289,6 +408,12 @@ private fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onClearConversation,
+                        enabled = !isWorking && chatLines.isNotEmpty()
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = "مسح المحادثة")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "الإعدادات")
                     }
@@ -485,6 +610,17 @@ private fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    NETWORK_EGRESS_DISCLOSURE,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
             error?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }

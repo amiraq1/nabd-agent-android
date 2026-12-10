@@ -10,3 +10,8 @@ local.properties
 .idea/
 *.iml
 .DS_Store
+
+# Signing material; keystores must never be committed
+*.jks
+*.keystore
+keystore.properties

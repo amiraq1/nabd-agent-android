@@ -27,8 +27,10 @@ class AgentLoopHistoryTest {
 
         val error = runCatching { loop(client).run(config, "رسالة جديدة", history) }.exceptionOrNull()
 
-        assertTrue(error is IOException)
-        assertEquals("offline", error?.message)
+        // Raw IOException no longer escapes: M-08 maps it to a typed, Arabic-only error.
+        assertTrue("نوع غير متوقع: $error", error is AgentException)
+        assertEquals(AgentError.Network, (error as AgentException).error)
+        assertEquals("offline", error.cause?.message)
         assertEquals(listOf(previous), history)
     }
 
@@ -40,7 +42,8 @@ class AgentLoopHistoryTest {
 
         val error = runCatching { loop(client).run(config, "رسالة جديدة", history) }.exceptionOrNull()
 
-        assertTrue(error is IllegalArgumentException)
+        assertTrue("نوع غير متوقع: $error", error is AgentException)
+        assertEquals(AgentError.Protocol, (error as AgentException).error)
         assertEquals(listOf(previous), history)
     }
 
