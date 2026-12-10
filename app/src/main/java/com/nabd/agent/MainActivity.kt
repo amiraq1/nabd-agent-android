@@ -1,6 +1,7 @@
 package com.nabd.agent
 
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,6 +69,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // L-07: on API 26-30 an overlay could pass touches through to the approval dialog and
+        // let a click-jacking window "grant" a network-capable tool. FLAG_WINDOW_IS_OBSCURED
+        // is the only signal available on those levels; API 31+ already filters by default.
+        findViewById<View>(android.R.id.content)?.filterTouchesWhenObscured = true
     }
 }
 
@@ -146,13 +152,17 @@ private fun NabdAgentAppContent(model: ChatViewModel, state: ChatUiState) {
     if (state.corruptedSettings) {
         AlertDialog(
             onDismissRequest = model::dismissCorruptedDialog,
-            title = { Text("تعذّر فك تشفير الإعدادات", fontWeight = FontWeight.Bold) },
+            title = { Text(stringResource(R.string.corrupted_settings_title), fontWeight = FontWeight.Bold) },
             text = { Text(ChatViewModel.CORRUPTED_SETTINGS_MESSAGE) },
             confirmButton = {
-                Button(onClick = model::clearAllSettings) { Text("مسح وإعادة تعيين") }
+                Button(onClick = model::clearAllSettings) {
+                    Text(stringResource(R.string.corrupted_settings_clear))
+                }
             },
             dismissButton = {
-                TextButton(onClick = model::dismissCorruptedDialog) { Text("لاحقاً") }
+                TextButton(onClick = model::dismissCorruptedDialog) {
+                    Text(stringResource(R.string.corrupted_settings_later))
+                }
             }
         )
     }
@@ -169,7 +179,7 @@ private fun ApprovalDialog(pending: PendingApproval, onResolve: (Boolean) -> Uni
     val total = ChatViewModel.APPROVAL_TIMEOUT_SECONDS
     AlertDialog(
         onDismissRequest = { onResolve(false) },
-        title = { Text("هل تسمح بتنفيذ الأداة؟", fontWeight = FontWeight.Bold) },
+        title = { Text(stringResource(R.string.approval_title), fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
@@ -178,12 +188,21 @@ private fun ApprovalDialog(pending: PendingApproval, onResolve: (Boolean) -> Uni
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("الأداة: ${ApprovalDisplaySanitizer.sanitizeForDisplay(pending.toolName)}")
+                Text(
+                    stringResource(
+                        R.string.approval_tool_name,
+                        ApprovalDisplaySanitizer.sanitizeForDisplay(pending.toolName)
+                    )
+                )
                 pending.args["url"]?.let { rawUrl ->
                     // Shown LTR and isolated so RTL layout cannot reorder the host visually.
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Text(
-                            "المضيف المستهدف: ${ApprovalDisplaySanitizer.extractTargetHost(rawUrl) ?: "(رابط غير صالح)"}",
+                            stringResource(
+                                R.string.approval_target_host,
+                                ApprovalDisplaySanitizer.extractTargetHost(rawUrl)
+                                    ?: stringResource(R.string.approval_invalid_url)
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = FontFamily.Monospace,
@@ -193,12 +212,15 @@ private fun ApprovalDialog(pending: PendingApproval, onResolve: (Boolean) -> Uni
                         )
                     }
                 }
-                Text("المدخلات:")
+                Text(stringResource(R.string.approval_args_heading))
                 pending.args.forEach { (key, value) ->
                     val isUrl = key == "url"
                     Text(
-                        "• ${ApprovalDisplaySanitizer.sanitizeForDisplay(key)}: " +
-                            ApprovalDisplaySanitizer.sanitizeForDisplay(value),
+                        stringResource(
+                            R.string.approval_arg_entry,
+                            ApprovalDisplaySanitizer.sanitizeForDisplay(key),
+                            ApprovalDisplaySanitizer.sanitizeForDisplay(value)
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = if (isUrl) FontFamily.Monospace else FontFamily.Default,
@@ -206,15 +228,15 @@ private fun ApprovalDialog(pending: PendingApproval, onResolve: (Boolean) -> Uni
                         )
                     )
                 }
-                Text("لن تُنفّذ الأداة إلا بعد اختيار السماح.")
-                Text("إن لم تستجب خلال دقيقتين، سيُرفض الطلب تلقائيًا.")
+                Text(stringResource(R.string.approval_notice_requires_allow))
+                Text(stringResource(R.string.approval_notice_auto_deny))
                 Spacer(Modifier.height(4.dp))
                 LinearProgressIndicator(
                     progress = { pending.secondsLeft / total.toFloat() },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "الوقت المتبقي: ${pending.secondsLeft} ثانية",
+                    stringResource(R.string.approval_time_remaining, pending.secondsLeft),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),
@@ -225,10 +247,12 @@ private fun ApprovalDialog(pending: PendingApproval, onResolve: (Boolean) -> Uni
         // The safe choice is the visually dominant one: refusing is the filled button, while
         // granting a network-capable tool takes a deliberate tap on the quieter control.
         confirmButton = {
-            Button(onClick = { onResolve(false) }) { Text("رفض") }
+            Button(onClick = { onResolve(false) }) { Text(stringResource(R.string.approval_deny)) }
         },
         dismissButton = {
-            TextButton(onClick = { onResolve(true) }) { Text("السماح مرة واحدة") }
+            TextButton(onClick = { onResolve(true) }) {
+                Text(stringResource(R.string.approval_allow_once))
+            }
         }
     )
 }
@@ -250,9 +274,9 @@ private fun ChatScreen(
             CenterAlignedTopAppBar(
                 title = {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("نبض Agent", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.app_title), fontWeight = FontWeight.Bold)
                         Text(
-                            "وكيل على الجهاز",
+                            stringResource(R.string.app_subtitle),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -263,10 +287,16 @@ private fun ChatScreen(
                         onClick = onClearConversation,
                         enabled = !isWorking && chatLines.isNotEmpty()
                     ) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = "مسح المحادثة")
+                        Icon(
+                            Icons.Default.DeleteSweep,
+                            contentDescription = stringResource(R.string.action_clear_conversation)
+                        )
                     }
                     IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "الإعدادات")
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = stringResource(R.string.action_open_settings)
+                        )
                     }
                 }
             )
@@ -290,7 +320,7 @@ private fun ChatScreen(
                             value = draft,
                             onValueChange = onDraftChange,
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text("اكتب رسالتك...") },
+                            placeholder = { Text(stringResource(R.string.chat_draft_placeholder)) },
                             enabled = !isWorking,
                             maxLines = 5,
                             shape = RoundedCornerShape(28.dp)
@@ -300,7 +330,10 @@ private fun ChatScreen(
                             enabled = !isWorking && draft.isNotBlank(),
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال")
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = stringResource(R.string.action_send)
+                            )
                         }
                     }
                 }
@@ -317,13 +350,13 @@ private fun ChatScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    "مرحباً",
+                    stringResource(R.string.chat_greeting_title),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "اضبط المزود ومفاتيح API من الإعدادات.\nسيطلب التطبيق موافقتك قبل أي أداة.",
+                    stringResource(R.string.chat_greeting_body),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -343,7 +376,7 @@ private fun ChatScreen(
                 if (isWorking) {
                     item {
                         Text(
-                            "جارٍ التفكير أو انتظار موافقتك…",
+                            stringResource(R.string.chat_working_indicator),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp, top = 4.dp)
@@ -375,7 +408,9 @@ private fun ChatBubble(line: ChatLine) {
         ) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Text(
-                    if (isUser) "أنت" else "Nabd Agent",
+                    stringResource(
+                        if (isUser) R.string.chat_speaker_user else R.string.chat_speaker_agent
+                    ),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -405,9 +440,9 @@ private fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("الإعدادات") },
+                title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("إلغاء") }
+                    TextButton(onClick = onBack) { Text(stringResource(R.string.settings_cancel)) }
                 }
             )
         }
@@ -424,8 +459,8 @@ private fun SettingsScreen(
             OutlinedTextField(
                 value = baseUrl,
                 onValueChange = onBaseUrlChange,
-                label = { Text("عنوان API") },
-                placeholder = { Text("https://api.openai.com/v1") },
+                label = { Text(stringResource(R.string.settings_base_url_label)) },
+                placeholder = { Text(stringResource(R.string.settings_base_url_placeholder)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
@@ -433,15 +468,15 @@ private fun SettingsScreen(
             OutlinedTextField(
                 value = model,
                 onValueChange = onModelChange,
-                label = { Text("اسم النموذج") },
-                placeholder = { Text("مثال: gpt-4o-mini") },
+                label = { Text(stringResource(R.string.settings_model_label)) },
+                placeholder = { Text(stringResource(R.string.settings_model_placeholder)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = onApiKeyChange,
-                label = { Text("مفتاح API") },
+                label = { Text(stringResource(R.string.settings_api_key_label)) },
                 modifier = Modifier.fillMaxWidth(),
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -450,14 +485,14 @@ private fun SettingsScreen(
             OutlinedTextField(
                 value = tavilyKey,
                 onValueChange = onTavilyKeyChange,
-                label = { Text("مفتاح Tavily (اختياري)") },
+                label = { Text(stringResource(R.string.settings_tavily_key_label)) },
                 modifier = Modifier.fillMaxWidth(),
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 singleLine = true
             )
             Text(
-                "تُخزّن المفاتيح محلياً بتشفير AES-256-GCM عبر Android Keystore.",
+                stringResource(R.string.settings_storage_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -467,7 +502,7 @@ private fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    ChatViewModel.NETWORK_EGRESS_DISCLOSURE,
+                    stringResource(R.string.settings_privacy_disclosure),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(12.dp)
                 )
@@ -484,7 +519,9 @@ private fun SettingsScreen(
                     .height(52.dp)
             ) {
                 Text(
-                    if (isSaving) "جارٍ الحفظ…" else "حفظ الإعدادات",
+                    stringResource(
+                        if (isSaving) R.string.settings_saving else R.string.settings_save
+                    ),
                     style = MaterialTheme.typography.titleMedium
                 )
             }

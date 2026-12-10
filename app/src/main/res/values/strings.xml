@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Default resource set (values/, not values-ar/): the UI is Arabic-only, and keeping the copy
+    here avoids Lint's MissingDefaultResource for every key.
+-->
+<resources>
+
+    <!-- Chat screen -->
+    <string name="app_title">نبض Agent</string>
+    <string name="app_subtitle">وكيل على الجهاز</string>
+    <string name="chat_greeting_title">مرحباً</string>
+    <string name="chat_greeting_body">اضبط المزود ومفاتيح API من الإعدادات.\nسيطلب التطبيق موافقتك قبل أي أداة.</string>
+    <string name="chat_draft_placeholder">اكتب رسالتك…</string>
+    <string name="chat_working_indicator">جارٍ التفكير أو انتظار موافقتك…</string>
+    <string name="chat_speaker_user">أنت</string>
+    <string name="chat_speaker_agent">Nabd Agent</string>
+
+    <!-- Top bar actions -->
+    <string name="action_clear_conversation">مسح المحادثة</string>
+    <string name="action_open_settings">الإعدادات</string>
+    <string name="action_send">إرسال</string>
+
+    <!-- Approval dialog -->
+    <string name="approval_title">هل تسمح بتنفيذ الأداة؟</string>
+    <string name="approval_tool_name">الأداة: %1$s</string>
+    <string name="approval_target_host">المضيف المستهدف: %1$s</string>
+    <string name="approval_invalid_url">(رابط غير صالح)</string>
+    <string name="approval_args_heading">المدخلات:</string>
+    <string name="approval_arg_entry">• %1$s: %2$s</string>
+    <string name="approval_notice_requires_allow">لن تُنفّذ الأداة إلا بعد اختيار السماح.</string>
+    <string name="approval_notice_auto_deny">إن لم تستجب خلال دقيقتين، سيُرفض الطلب تلقائيًا.</string>
+    <string name="approval_time_remaining">الوقت المتبقي: %1$d ثانية</string>
+    <string name="approval_deny">رفض</string>
+    <string name="approval_allow_once">السماح مرة واحدة</string>
+
+    <!-- Corrupted settings recovery -->
+    <string name="corrupted_settings_title">تعذّر فك تشفير الإعدادات</string>
+    <string name="corrupted_settings_clear">مسح وإعادة تعيين</string>
+    <string name="corrupted_settings_later">لاحقاً</string>
+
+    <!-- Settings screen -->
+    <string name="settings_title">الإعدادات</string>
+    <string name="settings_cancel">إلغاء</string>
+    <string name="settings_base_url_label">عنوان API</string>
+    <string name="settings_base_url_placeholder">https://api.openai.com/v1</string>
+    <string name="settings_model_label">اسم النموذج</string>
+    <string name="settings_model_placeholder">مثال: gpt-4o-mini</string>
+    <string name="settings_api_key_label">مفتاح API</string>
+    <string name="settings_tavily_key_label">مفتاح Tavily (اختياري)</string>
+    <string name="settings_storage_note">تُخزّن المفاتيح محلياً بتشفير AES-256-GCM عبر Android Keystore.</string>
+    <string name="settings_save">حفظ الإعدادات</string>
+    <string name="settings_saving">جارٍ الحفظ…</string>
+
+    <!-- Privacy disclosure shown on the settings screen -->
+    <string name="settings_privacy_disclosure">يُرسل نص محادثتك ومحتوى الصفحات التي تجلبها إلى مزوّد النموذج الذي تُحدّده. لا يُخزَّن شيء على أي خادم يملكه التطبيق.</string>
+
+</resources>
