@@ -60,12 +60,18 @@ class MainActivity : ComponentActivity() {
 
 private data class ChatLine(val id: Long, val fromUser: Boolean, val text: String)
 
+private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+private const val CORRUPTED_SETTINGS_MESSAGE =
+    "تعذّر فك تشفير الإعدادات المحفوظة. يمكنك مسح الإعدادات التالفة وإعادة إدخالها."
+
 private data class StoredValues(
-    val baseUrl: String = "https://api.openai.com/v1",
+    val baseUrl: String = DEFAULT_BASE_URL,
     val model: String = "",
     val apiKey: String = "",
     val tavilyKey: String = "",
-    val error: String? = null
+    val error: String? = null,
+    val corrupted: Boolean = false
 )
 
 private data class PendingApproval(
@@ -79,17 +85,20 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
     var loadedValues by remember { mutableStateOf<StoredValues?>(null) }
     LaunchedEffect(secureSettings) {
         loadedValues = withContext(Dispatchers.IO) {
-            try {
+            val reads = listOf(KEY_BASE_URL, KEY_MODEL, KEY_API_KEY, KEY_TAVILY_KEY)
+                .associateWith { secureSettings.read(it) }
+            if (reads.values.any { it is SecureSettings.ReadResult.Corrupted }) {
+                StoredValues(error = CORRUPTED_SETTINGS_MESSAGE, corrupted = true)
+            } else {
+                fun stored(key: String): String? =
+                    (reads[key] as? SecureSettings.ReadResult.Found)?.value
+
                 StoredValues(
-                    baseUrl = secureSettings.get(KEY_BASE_URL) ?: "https://api.openai.com/v1",
-                    model = secureSettings.get(KEY_MODEL).orEmpty(),
-                    apiKey = secureSettings.get(KEY_API_KEY).orEmpty(),
-                    tavilyKey = secureSettings.get(KEY_TAVILY_KEY).orEmpty()
+                    baseUrl = stored(KEY_BASE_URL) ?: DEFAULT_BASE_URL,
+                    model = stored(KEY_MODEL).orEmpty(),
+                    apiKey = stored(KEY_API_KEY).orEmpty(),
+                    tavilyKey = stored(KEY_TAVILY_KEY).orEmpty()
                 )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                StoredValues(error = "تعذر فك تشفير الإعدادات المحفوظة: ${error.message ?: "خطأ تخزين"}")
             }
         }
     }
@@ -111,6 +120,7 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
     var apiKey by remember { mutableStateOf(loadedValues.apiKey) }
     var tavilyKey by remember { mutableStateOf(loadedValues.tavilyKey) }
     var settingsError by remember { mutableStateOf(loadedValues.error) }
+    var corruptedSettings by remember { mutableStateOf(loadedValues.corrupted) }
     var page by remember { mutableStateOf("chat") }
     var draft by remember { mutableStateOf("") }
     var isWorking by remember { mutableStateOf(false) }
@@ -226,6 +236,33 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
                         }
                     }
                 }
+            }
+        )
+    }
+
+    if (corruptedSettings) {
+        AlertDialog(
+            onDismissRequest = { corruptedSettings = false },
+            title = { Text("تعذّر فك تشفير الإعدادات", fontWeight = FontWeight.Bold) },
+            text = { Text(CORRUPTED_SETTINGS_MESSAGE) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        corruptedSettings = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) { secureSettings.clearAll() }
+                            baseUrl = DEFAULT_BASE_URL
+                            model = ""
+                            apiKey = ""
+                            tavilyKey = ""
+                            settingsError = null
+                            page = "settings"
+                        }
+                    }
+                ) { Text("مسح وإعادة تعيين") }
+            },
+            dismissButton = {
+                TextButton(onClick = { corruptedSettings = false }) { Text("لاحقاً") }
             }
         )
     }
