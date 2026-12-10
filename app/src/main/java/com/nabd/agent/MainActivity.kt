@@ -74,8 +74,8 @@ private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 private const val GENERIC_REQUEST_ERROR = "تعذّر إكمال الطلب."
 
-/** Must stay in sync with `ApprovalGate.DEFAULT_TIMEOUT_MILLIS`. */
-private const val APPROVAL_TIMEOUT_SECONDS = 120
+/** Derived, never duplicated: the gate owns the deadline. */
+private val APPROVAL_TIMEOUT_SECONDS: Int = (ApprovalGate.DEFAULT_TIMEOUT_MILLIS / 1_000L).toInt()
 
 private const val NETWORK_EGRESS_DISCLOSURE =
     "يُرسل نص محادثتك ومحتوى الصفحات التي تجلبها إلى مزوّد النموذج الذي تُحدّده. " +
@@ -146,7 +146,7 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
     var isSavingSettings by remember { mutableStateOf(false) }
     var requestError by remember { mutableStateOf<String?>(null) }
     val chatLines = remember { mutableStateListOf<ChatLine>() }
-    var nextChatLineId by remember { mutableStateOf(0L) }
+    var nextChatLineId by remember { mutableLongStateOf(0L) }
     val history = remember { mutableListOf<JsonObject>() }
     val approvalState = remember { mutableStateOf<PendingApproval?>(null) }
     val scope = rememberCoroutineScope()

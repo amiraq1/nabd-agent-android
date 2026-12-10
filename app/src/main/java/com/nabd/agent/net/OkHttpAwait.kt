@@ -30,7 +30,7 @@ internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutin
             }
             // If cancellation lands between the check above and this resume, the handler below
             // closes the response instead of leaking it.
-            continuation.resume(response) { _: Throwable -> response.close() }
+            continuation.resume(response) { _, value, _ -> value.close() }
         }
 
         override fun onFailure(call: Call, e: IOException) {
