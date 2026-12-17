@@ -1,5 +1,7 @@
 package com.nabd.agent
 
+import android.app.Activity
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,14 +17,18 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import com.nabd.agent.agent.AgentLoop
 import com.nabd.agent.agent.ToolRegistry
 import com.nabd.agent.security.ApprovalGate
@@ -103,12 +109,20 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
 
 @Composable
 private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: StoredValues) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val onboardingPreferences = remember(context) {
+        context.getSharedPreferences(ONBOARDING_PREFERENCES, Context.MODE_PRIVATE)
+    }
     var baseUrl by remember { mutableStateOf(loadedValues.baseUrl) }
     var model by remember { mutableStateOf(loadedValues.model) }
     var apiKey by remember { mutableStateOf(loadedValues.apiKey) }
     var tavilyKey by remember { mutableStateOf(loadedValues.tavilyKey) }
     var settingsError by remember { mutableStateOf(loadedValues.error) }
-    var page by remember { mutableStateOf("chat") }
+    var page by remember {
+        mutableStateOf(
+            if (onboardingPreferences.getBoolean(KEY_ONBOARDING_COMPLETED, false)) "chat" else "onboarding"
+        )
+    }
     var draft by remember { mutableStateOf("") }
     var isWorking by remember { mutableStateOf(false) }
     var isSavingSettings by remember { mutableStateOf(false) }
@@ -118,6 +132,18 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
     val history = remember { mutableListOf<JsonObject>() }
     val approvalState = remember { mutableStateOf<PendingApproval?>(null) }
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
+
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val barColor = if (page == "onboarding") Color(0xFFF8FBFF) else Color(0xFF101418)
+        window.statusBarColor = barColor.toArgb()
+        window.navigationBarColor = barColor.toArgb()
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = page == "onboarding"
+            isAppearanceLightNavigationBars = page == "onboarding"
+        }
+    }
 
     // Keep the current fail-closed, one-approval-per-tool-execution gate intact.
     val gate = remember {
@@ -143,7 +169,14 @@ private fun NabdAgentAppContent(secureSettings: SecureSettings, loadedValues: St
     }
     val agentLoop = remember { AgentLoop(toolRegistry = registry, approvalGate = gate) }
 
-    if (page == "settings") {
+    if (page == "onboarding") {
+        OnboardingScreen(
+            onContinue = {
+                onboardingPreferences.edit().putBoolean(KEY_ONBOARDING_COMPLETED, true).apply()
+                page = "chat"
+            }
+        )
+    } else if (page == "settings") {
         SettingsScreen(
             baseUrl = baseUrl,
             onBaseUrlChange = { baseUrl = it },
@@ -510,3 +543,5 @@ private const val KEY_BASE_URL = "base_url"
 private const val KEY_MODEL = "model"
 private const val KEY_API_KEY = "provider_api_key"
 private const val KEY_TAVILY_KEY = "tavily_api_key"
+private const val ONBOARDING_PREFERENCES = "nabd_onboarding"
+private const val KEY_ONBOARDING_COMPLETED = "completed"
