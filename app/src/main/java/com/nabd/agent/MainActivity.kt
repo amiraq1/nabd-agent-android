@@ -1,5 +1,6 @@
 package com.nabd.agent
 
+import android.content.Context
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -19,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +47,9 @@ import com.nabd.agent.ui.ChatUiState
 import com.nabd.agent.ui.ChatViewModel
 import com.nabd.agent.ui.PendingApproval
 import com.nabd.agent.ui.SettingsField
+
+private const val ONBOARDING_PREFERENCES = "nabd_onboarding"
+private const val KEY_ONBOARDING_COMPLETED = "completed"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,7 +119,26 @@ private fun NabdAgentApp(secureSettings: SecureSettings) {
 
 @Composable
 private fun NabdAgentAppContent(model: ChatViewModel, state: ChatUiState) {
-    if (state.page == ChatViewModel.PAGE_SETTINGS) {
+    val context = LocalContext.current
+    // The onboarding flag is read once (remember) so the decision is stable for this composition
+    // and written back when the user taps start; no other screen ever reads it. Keys match the
+    // original PR #5: prefs "nabd_onboarding", key "completed", MODE_PRIVATE.
+    val onboardingPreferences = remember(context) {
+        context.getSharedPreferences(ONBOARDING_PREFERENCES, Context.MODE_PRIVATE)
+    }
+    val onboardingCompleted = remember(context) {
+        onboardingPreferences.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+    }
+    var showOnboarding by remember(context) { mutableStateOf(!onboardingCompleted) }
+
+    if (showOnboarding) {
+        OnboardingScreen(
+            onStart = {
+                onboardingPreferences.edit().putBoolean(KEY_ONBOARDING_COMPLETED, true).apply()
+                showOnboarding = false
+            }
+        )
+    } else if (state.page == ChatViewModel.PAGE_SETTINGS) {
         val values = state.loadedValues ?: return
         SettingsScreen(
             baseUrl = values.baseUrl,
